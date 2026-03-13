@@ -622,25 +622,32 @@ class CameraApp(App):
         
         self.camera_ready = False
         self.balance_check_passed = False
+        self.camera_init_attempts = 0
+        self.max_camera_init_attempts = 5
+        self.camera_retry_scheduled = None
+
+        self.retry_camera_button = Button(
+            text='🔄 Retry Camera',
+            font_size='16sp',
+            size_hint=(0.3, 0.08),
+            pos_hint={'center_x': 0.5, 'center_y': 0.5},
+            background_color=(0.2, 0.6, 0.8, 1),
+            background_normal='',
+            color=(1, 1, 1, 1),
+            bold=True,
+            opacity=0
+        )
+        self.retry_camera_button.bind(on_press=self._manual_camera_retry)
+        self.root_layout.add_widget(self.retry_camera_button)
+
+        self._disable_camera_controls()
         
         if CAMERA_AVAILABLE:
-            try:
-                if self.camera.initialize():
-                    camera_id = self.camera.get_camera_id()
-                else:
-                    self.status_label.text = '✗ Camera Error'
-                    self.show_error("Camera initialization failed")
-            except Exception as e:
-                self.status_label.text = '✗ Not Found'
-                self.show_error(f"Camera error: {e}")
-                try:
-                    if self.camera.camera is not None:
-                        self.camera.cleanup()
-                except:
-                    pass
+            self._initialize_camera_with_retry(camera_id)
         else:
             self.status_label.text = 'Demo Mode'
             self.show_error("Picamera2 not installed")
+            self._show_retry_button()
         
         if HARDWARE_IDENTITY_AVAILABLE:
             try:
@@ -654,16 +661,115 @@ class CameraApp(App):
             except Exception as e:
                 print(f"Warning: Could not initialize hardware identity: {e}")
                 self.hardware_identity = None
-        
-        # Check balance and show funding QR if needed
+
         if self.hardware_identity:
             Clock.schedule_once(lambda dt: self._check_balance_and_setup(), 1)
-        
-        # Schedule UI updates
+
         Clock.schedule_interval(self.update_datetime, 1.0)
         Clock.schedule_interval(self.update_battery, 5.0)
 
         return self.root_layout
+    
+    def _initialize_camera_with_retry(self, camera_id=None):
+        self.camera_init_attempts += 1
+        
+        print(f"\n🔄 Camera initialization attempt {self.camera_init_attempts}/{self.max_camera_init_attempts}")
+        
+        try:
+            if self.camera.initialize():
+                camera_id = self.camera.get_camera_id()
+                print(f"✅ Camera initialized successfully")
+                self.camera_ready = True
+                self.status_label.text = '✓ Camera Ready'
+                self.status_label.color = (0, 1, 0, 1)
+
+                self._enable_camera_controls()
+                self.retry_camera_button.opacity = 0
+                self._continue_initialization(camera_id)
+
+                Clock.schedule_once(lambda dt: setattr(self.status_label, 'text', ''), 2)
+                return True
+            else:
+                raise Exception("Camera initialization returned False")
+                
+        except Exception as e:
+            print(f"❌ Camera initialization failed: {e}")
+            self.camera_ready = False
+            self.status_label.text = f'✗ Camera Error (Attempt {self.camera_init_attempts}/{self.max_camera_init_attempts})'
+            self.status_label.color = (1, 0, 0, 1)
+
+            try:
+                if self.camera.camera is not None:
+                    self.camera.cleanup()
+            except:
+                pass
+
+            if self.camera_init_attempts < self.max_camera_init_attempts:
+                retry_delay = min(2 ** self.camera_init_attempts, 30)
+                print(f"⏳ Retrying in {retry_delay} seconds...")
+                self.status_label.text = f'⏳ Retry in {retry_delay}s...'
+
+                self.camera_retry_scheduled = Clock.schedule_once(
+                    lambda dt: self._initialize_camera_with_retry(camera_id),
+                    retry_delay
+                )
+            else:
+                print(f"❌ Camera initialization failed after {self.max_camera_init_attempts} attempts")
+                self.status_label.text = '✗ Camera Failed'
+                self.status_label.color = (1, 0, 0, 1)
+                self._show_retry_button()
+                self._continue_initialization(None)
+            
+            return False
+    
+    def _manual_camera_retry(self, instance):
+        print("\n🔄 Manual camera retry requested")
+        self.camera_init_attempts = 0
+        self.retry_camera_button.opacity = 0
+
+        if self.camera_retry_scheduled:
+            self.camera_retry_scheduled.cancel()
+            self.camera_retry_scheduled = None
+
+        self._initialize_camera_with_retry()
+    
+    def _show_retry_button(self):
+        self.retry_camera_button.opacity = 1
+
+    def _disable_camera_controls(self):
+        self.photo_button.disabled = True
+        self.video_button.disabled = True
+        self.zoom_in_button.disabled = True
+        self.zoom_out_button.disabled = True
+
+        self.photo_button.background_color = (0.1, 0.3, 0.1, 0.5)
+        self.video_button.background_color = (0.3, 0.1, 0.1, 0.5)
+        self.zoom_in_button.background_color = (0.15, 0.15, 0.3, 0.5)
+        self.zoom_out_button.background_color = (0.15, 0.15, 0.3, 0.5)
+    
+    def _enable_camera_controls(self):
+        self.photo_button.disabled = False
+        self.video_button.disabled = False
+        self.zoom_in_button.disabled = False
+        self.zoom_out_button.disabled = False
+
+        self.photo_button.background_color = (0.2, 0.6, 0.2, 1)
+        self.video_button.background_color = (0.6, 0.2, 0.2, 1)
+        self.zoom_in_button.background_color = (0.3, 0.3, 0.6, 1)
+        self.zoom_out_button.background_color = (0.3, 0.3, 0.6, 1)
+    
+    def _continue_initialization(self, camera_id):
+        if HARDWARE_IDENTITY_AVAILABLE:
+            try:
+                self.hardware_identity = get_hardware_identity(camera_id=camera_id)
+                self._export_device_key()
+                self._print_hardware_info()
+            except Exception as e:
+                print(f"Warning: Could not initialize hardware identity: {e}")
+                self.hardware_identity = None
+
+        if self.hardware_identity:
+            Clock.schedule_once(lambda dt: self._check_balance_and_setup(), 1)
     
     def _check_balance_and_setup(self):
         """Check wallet balance and setup camera stream if sufficient."""
@@ -754,14 +860,15 @@ class CameraApp(App):
         threading.Thread(target=check_thread, daemon=True).start()
     
     def _start_camera_stream(self):
-        """Start camera preview stream."""
-        if CAMERA_AVAILABLE and self.camera.initialized:
+        if CAMERA_AVAILABLE and self.camera.initialized and self.camera_ready:
             self.status_label.text = '✓ Ready'
-            # Schedule preview updates
-            Clock.schedule_interval(self.update_preview, 1.0 / 30.0)  # 30 FPS
-            # Clear status after 2 seconds
+            Clock.schedule_interval(self.update_preview, 1.0 / 30.0)
             Clock.schedule_once(lambda dt: setattr(self.status_label, 'text', ''), 2)
-            self.camera_ready = True
+            print("✅ Camera preview stream started")
+        elif not self.camera_ready:
+            print("⚠️ Camera not ready, preview stream not started")
+        elif not self.camera.initialized:
+            print("⚠️ Camera not initialized, preview stream not started")
     
     def _show_funding_qr_button(self, instance):
         if self.hardware_identity:
@@ -975,7 +1082,9 @@ class CameraApp(App):
         threading.Thread(target=register_thread, daemon=True).start()
 
     def update_preview(self, dt):
-        """Update camera preview frame with rotation support."""
+        if not self.camera_ready or not self.camera.initialized:
+            return
+        
         frame = self.camera.get_frame()
 
         if frame is not None:
@@ -1106,10 +1215,14 @@ class CameraApp(App):
             self.battery_label.color = (0, 1, 0, 1)  # Green
 
     def take_photo(self, instance):
-        """Handle photo capture button press."""
+        if not self.camera_ready or not self.camera.initialized:
+            self.status_label.text = '✗ Camera Not Ready'
+            self.status_label.color = (1, 0, 0, 1)
+            Clock.schedule_once(lambda dt: setattr(self.status_label, 'text', ''), 2)
+            return
+
         self.status_label.text = '📸 Capturing...'
 
-        # Run in thread to avoid blocking UI
         def capture_thread():
             filename = self.camera.take_photo()
 
@@ -1438,7 +1551,12 @@ class CameraApp(App):
             return None
 
     def toggle_recording(self, instance):
-        """Handle video recording button press."""
+        if not self.camera_ready or not self.camera.initialized:
+            self.status_label.text = '✗ Camera Not Ready'
+            self.status_label.color = (1, 0, 0, 1)
+            Clock.schedule_once(lambda dt: setattr(self.status_label, 'text', ''), 2)
+            return
+        
         if not self.camera.recording:
             # Start recording
             filename = self.camera.start_recording()
@@ -1467,7 +1585,9 @@ class CameraApp(App):
             )
 
     def zoom_in(self, instance):
-        """Handle zoom in button press."""
+        if not self.camera_ready or not self.camera.initialized:
+            return
+        
         self.camera.zoom_in()
         self.status_label.text = f'🔍 {self.camera.current_zoom:.1f}x'
         Clock.schedule_once(
@@ -1476,7 +1596,9 @@ class CameraApp(App):
         )
 
     def zoom_out(self, instance):
-        """Handle zoom out button press."""
+        if not self.camera_ready or not self.camera.initialized:
+            return
+        
         self.camera.zoom_out()
         self.status_label.text = f'🔍 {self.camera.current_zoom:.1f}x'
         Clock.schedule_once(
